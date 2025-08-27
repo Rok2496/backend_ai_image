@@ -1,7 +1,7 @@
-from typing import List, Optional, Annotated
+from typing import List, Optional, Annotated, Union
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 import json
 from datetime import datetime
 
@@ -12,6 +12,15 @@ from ...services.ai_service import ai_service
 from .auth import get_current_active_user
 
 router = APIRouter()
+
+def _parse_project_id(project_id: Union[str, int, None]) -> Optional[int]:
+    """Parse project_id from form data, handling empty strings"""
+    if project_id is None or project_id == "" or project_id == "null":
+        return None
+    try:
+        return int(project_id)
+    except (ValueError, TypeError):
+        return None
 
 # Pydantic models
 class TextToImageRequest(BaseModel):
@@ -129,10 +138,13 @@ async def generate_product_render(
     db: Session = Depends(get_db),
     render_type: str = Form(...),
     instructions: str = Form(""),
-    project_id: Optional[int] = Form(None),
+    project_id: Union[str, int, None] = Form(None),
     image: UploadFile = File(...)
 ):
     """Generate 3D render or professional product image"""
+    
+    # Parse project_id to handle empty strings
+    parsed_project_id = _parse_project_id(project_id)
     
     # Validate file type
     if not image.content_type.startswith('image/'):
@@ -146,7 +158,7 @@ async def generate_product_render(
     
     generation = ContentGeneration(
         user_id=current_user.id,
-        project_id=project_id,
+        project_id=parsed_project_id,
         content_type=content_type,
         status=GenerationStatus.PROCESSING,
         prompt=instructions,
@@ -410,3 +422,18 @@ def get_generation(
         raise HTTPException(status_code=404, detail="Generation not found")
     
     return generation
+
+@router.get("/api-status")
+def get_api_status(
+    current_user: Annotated[User, Depends(get_current_active_user)]
+):
+    """Get API key status for debugging"""
+    from ...services.api_key_manager import api_key_manager
+    from ...core.config import settings
+    
+    return {
+        "api_keys_configured": len(settings.openrouter_api_keys),
+        "api_keys_status": api_key_manager.get_status_summary(),
+        "openrouter_base_url": settings.OPENROUTER_BASE_URL,
+        "first_key_preview": settings.openrouter_api_keys[0][-8:] if settings.openrouter_api_keys else "None"
+    }
